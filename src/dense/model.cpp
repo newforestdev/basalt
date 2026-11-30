@@ -141,8 +141,8 @@ size_t window_bytes(const Geometry& g, const BlockDrafter& bd, int64_t max_conte
     return f * 4 + 2 * act_slot(g) + q8_slot(g) + (wp + wt + 1) * 4 + W * 4 * 6 + 76 * 256;
 }
 
-size_t chunk_bytes(const Geometry& g) {
-    const size_t T = kChunk, H = (size_t) g.n_embd, AQ = (size_t) g.n_head * g.head_dim, C = (size_t) g.conv_channels();
+size_t chunk_bytes(const Geometry& g, int chunk = kChunk) {
+    const size_t T = (size_t) chunk, H = (size_t) g.n_embd, AQ = (size_t) g.n_head * g.head_dim, C = (size_t) g.conv_channels();
     const size_t VD = (size_t) g.value_width(), HV = (size_t) g.gdn_v_heads;
     const size_t widest = std::max<size_t>({H, (size_t) g.n_ff, VD, AQ});
     const size_t keep = 6 * T * H * 4 + H * 4 +
@@ -226,7 +226,9 @@ bool decode_drafter(Model& m, std::string& err) {
     for (BlockDrafter::Layer& D : bd.layers) {
         for (Linear* l : {&D.gate, &D.up, &D.down, &D.q, &D.o}) ok = ok && to_fp4(*l);
         for (Linear* l : {&D.conv_a, &D.conv_f}) ok = ok && in_place(*l);
-        if (kernels::nvfp4p::fits(D.k.rows, D.k.cols) && kernels::nvfp4p::fits(D.v.rows, D.v.cols)) {
+        if (D.k.type == kTypeNvfp4Planes && D.v.type == kTypeNvfp4Planes) {
+            // Both prompt and decode use the already compact planes.
+        } else if (kernels::nvfp4p::fits(D.k.rows, D.k.cols) && kernels::nvfp4p::fits(D.v.rows, D.v.cols)) {
             // k and v as NVFP4 copies (prompt chunks read their blocks), so q, k and v stay one call
             for (Linear* l : {&D.k, &D.v}) {
                 void* p = nullptr;
@@ -362,6 +364,39 @@ uint64_t block_session_bytes(const Geometry& g, const BlockDrafter& bd) {
     if (!bd.present) return 0;
     return bd.layers.size() * 2 * (uint64_t) (bd.window + 256) * bd.n_kv * bd.head_dim * 2 + (uint64_t) kWindow * (g.n_embd * 4 + 16) +
            64 * 256;
+}
+
+MemoryBreakdown memory_breakdown(const Geometry& g, const Options& o, const BlockDrafter& bd) {
+    MemoryBreakdown b;
+    b.decode_scratch = window_bytes(g, o.drafter == Drafter::Block ? bd : BlockDrafter{}, o.max_context);
+    b.prefill_scratch = chunk_bytes(g, o.prefill_chunk);
+    if (g.attn_layers() > 0) {
+        b.kv_staging = (uint64_t) (o.max_context - resident_cells(o.max_context, o.kv_resident)) * cell_bytes(g, o.kv_format());
+        if (o.kv_format() == 2) b.kv_staging += (uint64_t) o.max_context * cell_bytes(g, 1);
+    }
+    b.session = session_bytes(g, o.max_context, o.drafter == Drafter::Mtp, o.kv_format(), o.kv_resident, 0, o.layer_end);
+    b.block_session = o.drafter == Drafter::Block ? block_session_bytes(g, bd) : 0;
+    if (o.drafter == Drafter::Block && bd.present) {
+        auto q8_bytes = [](const Linear& l) -> uint64_t {
+            return l.type == 8 && l.rows > 0 && l.cols % 256 == 0 ? (uint64_t) l.rows * l.cols / 32 * 34 : 0;
+        };
+        for (const auto& d : bd.layers) {
+            for (const Linear* l : {&d.q, &d.o, &d.gate, &d.up, &d.down}) {
+                const uint64_t q8 = q8_bytes(*l);
+                b.drafter_temporary = std::max(b.drafter_temporary, q8);
+                if (q8 && kernels::nvfp4p::fits(l->rows, l->cols))
+                    b.drafter_inplace_slack += q8 - kernels::nvfp4p::bytes(l->rows, l->cols);
+            }
+            for (const Linear* l : {&d.conv_a, &d.conv_f})
+                b.drafter_temporary = std::max(b.drafter_temporary, q8_bytes(*l));
+            const bool fp4 = kernels::nvfp4p::fits(d.k.rows, d.k.cols) && kernels::nvfp4p::fits(d.v.rows, d.v.cols);
+            for (const Linear* l : {&d.k, &d.v})
+                if (q8_bytes(*l)) b.drafter_copies += fp4 ? kernels::nvfp4p::bytes(l->rows, l->cols) + 16 : q8_bytes(*l);
+        }
+        for (const Linear& l : bd.fc) b.drafter_copies += q8_bytes(l);
+    }
+    b.margin = 512ull << 20;
+    return b;
 }
 
 model::SplitSpec split_spec(const Geometry& g, const Options& o, const BlockDrafter& bd, const std::vector<uint64_t>& layer_weights,
@@ -577,11 +612,11 @@ bool Model::ready_products(std::string& err) {
 bool Model::ensure_chunk(std::string& err) {
     if (chunk_ready) return true;
     const Geometry& gg = g;
-    if (!pre_arena.reserve(chunk_bytes(gg))) {
+    if (!pre_arena.reserve(chunk_bytes(gg, o.prefill_chunk))) {
         err = o.arch + ": out of device memory for the prompt workspaces";
         return false;
     }
-    const size_t T = kChunk, H = (size_t) gg.n_embd, AQ = (size_t) gg.n_head * gg.head_dim, C = (size_t) gg.conv_channels();
+    const size_t T = (size_t) o.prefill_chunk, H = (size_t) gg.n_embd, AQ = (size_t) gg.n_head * gg.head_dim, C = (size_t) gg.conv_channels();
     const size_t VD = (size_t) gg.value_width(), HV = (size_t) gg.gdn_v_heads, KV = (size_t) gg.n_kv * gg.head_dim;
     const size_t widest = std::max<size_t>({H, (size_t) gg.n_ff, VD, AQ});
     ChunkScratch& b = cs;
@@ -648,6 +683,10 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     m->g = g;
     m->w = w;
     m->o = o;
+    if (o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
+        err = o.arch + ": prompt chunk must be 512, 1024, 2048 or 4096";
+        return nullptr;
+    }
     if (const std::string e = g.check(); !e.empty()) {
         err = o.arch + ": " + e;
         return nullptr;

@@ -113,8 +113,16 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
     const bool have_prev = cudaGetDevice(&prev) == cudaSuccess;
     if (!have_prev) (void) cudaGetLastError();
     for (const auto& c : gc.cards) {
-        if (cudaSetDevice(c.device) == cudaSuccess) (void) basalt::kernels::wait_abort_try_init();
-        else (void) cudaGetLastError();
+        if (cudaSetDevice(c.device) == cudaSuccess) {
+            size_t before = 0, total = 0, after = 0;
+            const cudaError_t e = cudaMemGetInfo(&before, &total);
+            (void) basalt::kernels::wait_abort_try_init();
+            const cudaError_t f = cudaMemGetInfo(&after, &total);
+            if (e == cudaSuccess && f == cudaSuccess)
+                basalt::log::info("basalt", "CUDA context GPU %d: %llu MiB free after context, %llu MiB after wait setup, %llu MiB total",
+                                  c.device, (unsigned long long) (before >> 20), (unsigned long long) (after >> 20),
+                                  (unsigned long long) (total >> 20));
+        } else (void) cudaGetLastError();
     }
     if (have_prev) (void) cudaSetDevice(prev);
     return std::nullopt;

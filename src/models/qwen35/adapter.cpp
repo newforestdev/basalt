@@ -5,6 +5,7 @@
 
 #include "basalt/core/diag.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
+#include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/prompt_stage.hpp"
@@ -30,6 +31,16 @@
 
 namespace basalt::models::qwen35 {
 namespace {
+
+void log_cuda_memory(const char* stage) {
+    size_t free_b = 0, total_b = 0;
+    const cudaError_t e = cudaMemGetInfo(&free_b, &total_b);
+    if (e == cudaSuccess)
+        basalt::log::info("basalt qwen35", "CUDA memory %s: %.1f MiB free of %.1f MiB", stage,
+                          (double) free_b / 1048576.0, (double) total_b / 1048576.0);
+    else
+        basalt::log::warn("basalt qwen35", "CUDA memory %s: %s", stage, cudaGetErrorString(e));
+}
 
 // the pack's DFlash 2 block drafter's shape (qwen35.dflash.* metadata)
 bool block_meta(const GgufFile& gg, dense::BlockDrafter& d, int H, int n_layers, std::string& err) {
@@ -69,6 +80,22 @@ bool block_meta(const GgufFile& gg, dense::BlockDrafter& d, int H, int n_layers,
 // The device bytes a weight takes: its payload in its card's weight block, 256-byte aligned (load_weights carves every
 // tensor from one allocation per card, so the planner counts exactly what the load takes).
 uint64_t weight_bytes(const TensorInfo& t) { return (tensor_payload_bytes(t) + 255) & ~(uint64_t) 255; }
+
+// The block drafter can use NVFP4 planes in both prompt and decode paths, so its Q8 source need not stay on the card.
+bool compact_dflash(const TensorInfo& t) {
+    if (t.type != 8 || t.shape.size() != 2) return false;
+    const bool projection = t.name.starts_with("dflash.fc.") && t.name.ends_with(".weight");
+    const bool layer = t.name.starts_with("dflash.blk.") &&
+                       (t.name.ends_with(".attn_q.weight") || t.name.ends_with(".attn_k.weight") ||
+                        t.name.ends_with(".attn_v.weight") || t.name.ends_with(".attn_output.weight") ||
+                        t.name.ends_with(".ffn_gate.weight") || t.name.ends_with(".ffn_up.weight") ||
+                        t.name.ends_with(".ffn_down.weight"));
+    return (projection || layer) && t.shape[0] % 256 == 0 && kernels::nvfp4p::fits(t.shape[1], t.shape[0]);
+}
+
+uint64_t compact_weight_bytes(const TensorInfo& t) {
+    return ((kernels::nvfp4p::bytes(t.shape[1], t.shape[0]) + 255) & ~(uint64_t) 255) + 256;
+}
 
 // Whether the load places tensor `name` on a card: the layers [lo, hi), and with lo == 0 the head and the drafter in use.
 bool on_card(const std::string& name, const dense::Options& o, int lo, int hi) {
@@ -181,6 +208,7 @@ public:
 private:
     bool plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std::string& err) {
         const std::string& path = req.paths.front();
+        log_cuda_memory("before weight planning");
         const GgufFile gg(path);
         desc_ = describe_meta(gg);
         dense::Geometry g = geometry(gg, err);
@@ -209,6 +237,17 @@ private:
         moe_ = is_moe(gg);
         dense::Options o = run_options(gg, req.max_context, req.sessions, req.spec, req.draft, req.vision, req.kv, req.kv_resident,
                                        req.diag_mtp_drafter);
+        compact_drafter_ = req.gpus.cards.size() == 1 && o.drafter == dense::Drafter::Block;
+        compact_path_ = path;
+        o.prefill_chunk = req.dense_prefill;
+        if (o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
+            err = "qwen35: --prefill must be 512, 1024, 2048 or 4096";
+            return false;
+        }
+        if (req.gpus.cards.size() > 1 && o.prefill_chunk != 4096) {
+            err = "qwen35: --prefill other than 4096 requires one GPU";
+            return false;
+        }
         const bool want_block = o.drafter == dense::Drafter::Block, want_mtp = o.drafter == dense::Drafter::Mtp;
         if (moe_ && (req.gpus.cards.size() > 1 || want_block)) {
             err = "qwen35moe: one card and the pack's MTP drafter only";
@@ -264,6 +303,7 @@ private:
             return false;
         }
         w.embd = (const uint16_t*) dev_embd;
+        log_cuda_memory("after host embedding mapping");
         w.out_norm = floats(gg, "output_norm.weight", H, err);
         if (!w.out_norm || !linear(gg, "output", g.n_vocab, H, w.head, err)) return false;
         const int AQ = g.n_head * g.head_dim, KV = g.n_kv * g.head_dim;
@@ -318,6 +358,8 @@ private:
             dev_bytes_ = before;
         }
         if (want_block && !block_drafter(gg, w.dflash, H, g.n_layers, err)) return false;
+        if (!compact_jobs_.empty())
+            plan_.after_reads([this](std::string& e) { return convert_compact_drafter(e); });
         if (want_mtp) {   // the pack's drafter layer, for --spec
             dense::Mtp& d = w.mtp;
             dense::Layer& L = d.layer;
@@ -341,7 +383,11 @@ private:
             d.present = true;
         }
         size_t free_b = 0, total_b = 0;
-        basalt::core::gpu_mem_info(&free_b, &total_b);
+        const cudaError_t mem_status = basalt::core::gpu_mem_info(&free_b, &total_b);
+        if (mem_status != cudaSuccess) {
+            err = std::string("qwen35: cannot query free GPU memory: ") + cudaGetErrorString(mem_status);
+            return false;
+        }
         basalt::log::info("basalt qwen35", "%zu tensors, %.2f GiB on the GPU, %.2f GiB of embedding in page-locked RAM; "
                           "%.2f GiB free", n_tensors_, (double) dev_bytes_ / 1073741824.0, (double) tensor_payload_bytes(*te) / 1073741824.0,
                           (double) free_b / 1073741824.0);
@@ -358,9 +404,34 @@ private:
             core::model_sources(file, srcs);
             o.mmproj = srcs.vision;
         }
-        const uint64_t need_b = dense::shared_bytes(g, o.max_context, o.kv_format(), o.kv_resident) +
+        uint64_t layer_weights = 0, head_weights = 0, block_weights = 0, mtp_weights = 0;
+        for (const TensorInfo& t : gg.tensors()) {
+            if (!on_card(t.name, o, 0, split_at_ > 0 ? split_at_ : g.n_layers)) continue;
+            if (t.name.starts_with("blk.")) layer_weights += weight_bytes(t);
+            else if (t.name.starts_with("dflash.")) block_weights += compact_drafter_ && compact_dflash(t) ? compact_weight_bytes(t) : weight_bytes(t);
+            else if (t.name.starts_with("mtp.")) mtp_weights += weight_bytes(t);
+            else head_weights += weight_bytes(t);
+        }
+        const dense::MemoryBreakdown mb = dense::memory_breakdown(g, o, w.dflash);
+        constexpr double mib = 1048576.0;
+        basalt::log::info("basalt qwen35", "memory plan MiB: layers %.1f, output %.1f, DFlash2 source %.1f, MTP %.1f; vision %s",
+                          layer_weights / mib, head_weights / mib, block_weights / mib, mtp_weights / mib,
+                          o.vision ? "enabled" : "disabled");
+        basalt::log::info("basalt qwen35", "memory plan MiB: decode scratch %.1f, prefill scratch %.1f, KV staging %.1f, "
+                          "session %.1f, DFlash2 session %.1f, planner margin %.1f plus check margin 512 (per model except sessions)",
+                          mb.decode_scratch / mib, mb.prefill_scratch / mib, mb.kv_staging / mib, mb.session / mib,
+                          mb.block_session / mib, mb.margin / mib);
+        uint64_t compact_temporary = 0;
+        for (const CompactJob& j : compact_jobs_) compact_temporary = std::max(compact_temporary, j.bytes);
+        if (want_block)
+            basalt::log::info("basalt qwen35", "DFlash2 plan MiB: decode copies %.1f, conversion temporary %.1f, "
+                              "unused space in converted weight slots %.1f (copies and temporary not in scratch figures)",
+                              mb.drafter_copies / mib, std::max(mb.drafter_temporary, compact_temporary) / mib, mb.drafter_inplace_slack / mib);
+        const uint64_t need_b = mb.decode_scratch + mb.prefill_scratch + mb.kv_staging + mb.margin +
+                                mb.drafter_copies + std::max(mb.drafter_temporary, compact_temporary) +
                                 (uint64_t) o.sessions * dense::session_bytes(g, o.max_context, o.drafter == dense::Drafter::Mtp, o.kv_format(),
                                                                              o.kv_resident, 0, split_at_) +
+                                (uint64_t) o.sessions * mb.block_session +
                                 (req.gpus.cards.size() < 2 ? 0
                                  : split_at_ > 0           ? dense::stage_main_bytes(g, w.dflash)
                                                            : dense::prompt_split_main_bytes(g, w.dflash, o.max_context));
@@ -679,7 +750,8 @@ private:
     bool reserve_block(const GgufFile& gg, const dense::Options& o, int lo, int hi, std::string& err) {
         uint64_t bytes = 0;
         for (const TensorInfo& t : gg.tensors())
-            if (on_card(t.name, o, lo, hi)) bytes += weight_bytes(t);
+            if (on_card(t.name, o, lo, hi))
+                bytes += compact_drafter_ && compact_dflash(t) ? compact_weight_bytes(t) : weight_bytes(t);
         int dev = 0;
         cudaGetDevice(&dev);
         Block& b = blocks_[dev];
@@ -691,6 +763,7 @@ private:
             return false;
         }
         b.size = bytes;
+        log_cuda_memory("after weight block allocation");
         return true;
     }
     // `bytes` of the current device's block (256-byte aligned)
@@ -767,6 +840,18 @@ private:
         l.type = type;
         l.rows = rows;
         l.cols = cols;
+        if (compact_drafter_ && compact_dflash(*t)) {
+            const uint64_t out_bytes = kernels::nvfp4p::bytes(rows, cols);
+            void* out = take(out_bytes, base, err);
+            void* scale = take(16, base + ".scale", err);
+            if (!out || !scale) return false;
+            l.w = out;
+            l.scale = (const float*) scale;
+            l.type = kTypeNvfp4Planes;
+            compact_jobs_.push_back({gg.data_start() + t->offset, tensor_payload_bytes(*t), rows, cols, out, scale});
+            dev_bytes_ += out_bytes + 16;
+            return true;
+        }
         l.w = upload(gg, *t, err);
         if (!l.w) return false;
         if (type == kTypeNvfp4Planes || type == kTypeF8) {
@@ -781,6 +866,47 @@ private:
         return true;
     }
 
+    struct CompactJob {
+        uint64_t off, bytes;
+        int64_t rows, cols;
+        void* out;
+        void* scale;
+    };
+    bool convert_compact_drafter(std::string& err) {
+        uint64_t max_bytes = 0;
+        for (const CompactJob& j : compact_jobs_) max_bytes = std::max(max_bytes, j.bytes);
+        const int fd = platform::open_fd_utf8(compact_path_);
+        if (fd < 0) {
+            err = "qwen35: cannot open the block drafter weights";
+            return false;
+        }
+        void *host = nullptr, *device = nullptr;
+        bool ok = cudaHostAlloc(&host, max_bytes, cudaHostAllocDefault) == cudaSuccess &&
+                  cudaMalloc(&device, max_bytes) == cudaSuccess;
+        if (ok) for (const CompactJob& j : compact_jobs_) {
+            if (!platform::pread_all(fd, host, j.bytes, j.off) ||
+                cudaMemcpy(device, host, j.bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+                ok = false;
+                break;
+            }
+            kernels::nvfp4p::from_q8(device, j.rows, j.cols, j.out, (float*) j.scale, nullptr);
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                ok = false;
+                break;
+            }
+        }
+        log_cuda_memory("after drafter conversion before temporary release");
+        if (device) cudaFree(device);
+        if (host) cudaFreeHost(host);
+        log_cuda_memory("after drafter conversion temporary release");
+        platform::close_fd(fd);
+        if (!ok) err = "qwen35: reading or converting compact block drafter weights failed";
+        return ok;
+    }
+
+    bool compact_drafter_ = false;
+    std::string compact_path_;
+    std::vector<CompactJob> compact_jobs_;
     model::ModelDesc desc_;
     dense::ModelPtr model_;
     std::map<std::string, TensorInfo> tensors_;
@@ -832,6 +958,7 @@ public:
     bool parse_flag(const std::string& a, model::FlagArgs& args, program::CommonOptions& o, int& code) const override {
         (void) code;
         if (model::parse_rope_flag(a, args, o.rope)) {}
+        else if (a == "--prefill") o.dense_prefill = std::atoi(args.next("--prefill"));
         else if (a == "--spec") { o.spec = std::atoi(args.next("--spec")); o.spec_given = true; }
         else if (a == "--kv") o.kv = args.next("--kv");
         else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
@@ -860,6 +987,10 @@ public:
         if (o.kv_resident < 0) {
             basalt::log::error("basalt qwen35", "--kv-resident %lld: cells per attention layer kept in VRAM, or 0 (all)",
                                (long long) o.kv_resident);
+            return 2;
+        }
+        if (o.dense_prefill != 512 && o.dense_prefill != 1024 && o.dense_prefill != 2048 && o.dense_prefill != 4096) {
+            basalt::log::error("basalt qwen35", "--prefill must be 512, 1024, 2048 or 4096");
             return 2;
         }
         if (o.spec_given && (o.spec < 0 || o.spec > 16)) {

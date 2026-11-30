@@ -57,6 +57,7 @@ struct CommonOptions {
     /// for the models with an n-gram table
     std::string ple_io = "direct";
     int diag_rows = 0;
+    int dense_prefill = 4096;
     /// --diag-gpu-cut N: diagnostic, a two-card split's second card from layer N on, whatever the shares give (0: off)
     int diag_gpu_cut = 0;
     /// The engine's expert profile for the model (--expert-profile, else data/profiles/<key>.prof, cli::profile_key),

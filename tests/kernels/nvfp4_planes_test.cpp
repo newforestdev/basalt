@@ -7,10 +7,48 @@
 #include <cuda_runtime.h>
 
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 
 namespace p = basalt::kernels::nvfp4p;
+
+// A compact destination must match the previous in-place conversion, including its matrix scale.
+bool compact_q8(int64_t rows, int64_t cols) {
+    const size_t q8_bytes = (size_t) rows * cols / 32 * 34, fp4_bytes = p::bytes(rows, cols);
+    std::vector<uint8_t> src(q8_bytes);
+    std::mt19937 rng(19);
+    for (size_t i = 0; i < q8_bytes; i += 34) {
+        src[i] = 0; src[i + 1] = 0x3c;  // fp16 scale 1
+        for (size_t j = 2; j < 34; ++j) src[i + j] = (uint8_t) rng();
+    }
+    void *original = nullptr, *temporary = nullptr, *compact = nullptr, *old_scale = nullptr, *new_scale = nullptr;
+    auto ck = [](cudaError_t e) { return e == cudaSuccess; };
+    bool ok = ck(cudaMalloc(&original, q8_bytes)) && ck(cudaMalloc(&temporary, q8_bytes)) &&
+              ck(cudaMalloc(&compact, fp4_bytes)) && ck(cudaMalloc(&old_scale, 16)) && ck(cudaMalloc(&new_scale, 16));
+    std::vector<uint8_t> a(fp4_bytes), b(fp4_bytes);
+    float sa = 0, sb = 0;
+    if (ok) {
+        ok = ck(cudaMemcpy(original, src.data(), q8_bytes, cudaMemcpyHostToDevice)) &&
+             ck(cudaMemcpy(temporary, original, q8_bytes, cudaMemcpyDeviceToDevice));
+        if (ok) {
+            p::from_q8(temporary, rows, cols, original, (float*) old_scale, nullptr);
+            p::from_q8(temporary, rows, cols, compact, (float*) new_scale, nullptr);
+            ok = ck(cudaDeviceSynchronize()) && ck(cudaMemcpy(a.data(), original, fp4_bytes, cudaMemcpyDeviceToHost)) &&
+                 ck(cudaMemcpy(b.data(), compact, fp4_bytes, cudaMemcpyDeviceToHost)) &&
+                 ck(cudaMemcpy(&sa, old_scale, sizeof(sa), cudaMemcpyDeviceToHost)) &&
+                 ck(cudaMemcpy(&sb, new_scale, sizeof(sb), cudaMemcpyDeviceToHost));
+            ok = ok && a == b && std::memcmp(&sa, &sb, sizeof(sa)) == 0;
+        }
+    }
+    if (original) cudaFree(original);
+    if (temporary) cudaFree(temporary);
+    if (compact) cudaFree(compact);
+    if (old_scale) cudaFree(old_scale);
+    if (new_scale) cudaFree(new_scale);
+    std::printf("Q8 compact conversion %lld x %lld: %s\n", (long long) rows, (long long) cols, ok ? "bitwise" : "FAIL");
+    return ok;
+}
 
 int main() {
     int n = 0;
@@ -53,5 +91,6 @@ int main() {
     const bool ok = bad == 0 && round && cudaGetLastError() == cudaSuccess;
     std::printf("nvfp4 planes from ggml blocks: %s (%d values differ); back to blocks: %s\n",
                 bad == 0 ? "same values" : "WRONG  FAIL", bad, round ? "bitwise" : "DIFFER  FAIL");
-    return ok ? 0 : 1;
+    const bool compact_ok = compact_q8(128, 256) && compact_q8(17408, 5120);
+    return ok && compact_ok ? 0 : 1;
 }

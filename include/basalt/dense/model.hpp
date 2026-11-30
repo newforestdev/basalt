@@ -120,6 +120,7 @@ struct Options {
     int64_t max_context = 0;            ///< cells each session holds
     int sessions = 1;
     int spec = 0;                       ///< rows a decode window may hold (0 or 1: one)
+    int prefill_chunk = 4096;           ///< prompt scratch capacity
     bool draft = false;                 ///< run the pack's drafter
     Drafter drafter = Drafter::None;    ///< which one
     uint64_t host_embedding_bytes = 0;  ///< the token embedding the adapter keeps in page-locked RAM (a row lookup per token)
@@ -192,6 +193,12 @@ uint64_t session_bytes(const Geometry& g, int64_t max_context, bool mtp, int kv 
 uint64_t session_layer_bytes(const Geometry& g, int il, int64_t max_context, int kv, int64_t kv_resident);
 /// Page-locked host bytes one session's streamed K/V takes (0 without streaming).
 uint64_t session_host_bytes(const Geometry& g, int64_t max_context, int kv, int64_t kv_resident);
+/// Planned device allocations for one dense model and one session, excluding weights and CUDA graphs.
+struct MemoryBreakdown {
+    uint64_t decode_scratch = 0, prefill_scratch = 0, kv_staging = 0, session = 0, block_session = 0, margin = 0;
+    uint64_t drafter_copies = 0, drafter_temporary = 0, drafter_inplace_slack = 0;
+};
+MemoryBreakdown memory_breakdown(const Geometry& g, const Options& o, const BlockDrafter& bd);
 /// Device bytes the model's shared scratch takes (with streaming, the VRAM copy a prompt chunk reads one layer's far cells from).
 uint64_t shared_bytes(const Geometry& g, int64_t max_context, int kv = 0, int64_t kv_resident = 0);
 /// Device bytes a session's block drafter keeps (its context ring and its window rows); 0 without one.
