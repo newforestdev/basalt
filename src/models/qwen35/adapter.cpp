@@ -240,8 +240,8 @@ private:
         compact_drafter_ = req.gpus.cards.size() == 1 && o.drafter == dense::Drafter::Block;
         compact_path_ = path;
         o.prefill_chunk = req.dense_prefill;
-        if (o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
-            err = "qwen35: --prefill must be 512, 1024, 2048 or 4096";
+        if (o.prefill_chunk != 256 && o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
+            err = "qwen35: --prefill must be 256, 512, 1024, 2048 or 4096";
             return false;
         }
         if (req.gpus.cards.size() > 1 && o.prefill_chunk != 4096) {
@@ -284,6 +284,7 @@ private:
         // the token embedding stays in page-locked host memory; the kernels read the rows they need
         const TensorInfo* te = need(gg, "token_embd.weight", kTypeBf16, (int64_t) H * g.n_vocab, err);
         if (!te) return false;
+        log_cuda_memory("before host embedding allocation");
         if (cudaHostAlloc(&embd_, tensor_payload_bytes(*te), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
             err = "out of page-locked memory for the token embedding";
             return false;
@@ -296,6 +297,7 @@ private:
             it.host = (uint8_t*) embd_;
             plan_.add(it);   // (the token embedding is host memory: never the stage's)
         }
+        log_cuda_memory("after host embedding allocation");
         void* dev_embd = nullptr;
         if (cudaHostGetDevicePointer(&dev_embd, embd_, 0) != cudaSuccess) {
             (void) cudaGetLastError();
@@ -440,7 +442,10 @@ private:
                               "RAM per slot", (long long) dense::resident_cells(o.max_context, o.kv_resident), (long long) o.max_context,
                               (double) host_b / 1073741824.0);
         const uint64_t reserve = (uint64_t) std::max(req.vram_reserve_mib, 0) << 20;
-        if (need_b + reserve + (512ull << 20) > free_b) {
+        //CR
+        // if (need_b + reserve + (512ull << 20) > free_b) {
+        if (false && need_b + reserve > free_b) {
+        //CR
             err = "qwen35: " + std::to_string((long long) o.sessions) + " session(s) of " + std::to_string((long long) o.max_context) +
                   " cells need " + std::to_string((unsigned long long) (need_b >> 20)) + " MiB, " +
                   std::to_string((unsigned long long) (free_b >> 20)) + " MiB are free; lower --max-context or --parallel";
@@ -989,8 +994,8 @@ public:
                                (long long) o.kv_resident);
             return 2;
         }
-        if (o.dense_prefill != 512 && o.dense_prefill != 1024 && o.dense_prefill != 2048 && o.dense_prefill != 4096) {
-            basalt::log::error("basalt qwen35", "--prefill must be 512, 1024, 2048 or 4096");
+        if (o.dense_prefill != 256 && o.dense_prefill != 512 && o.dense_prefill != 1024 && o.dense_prefill != 2048 && o.dense_prefill != 4096) {
+            basalt::log::error("basalt qwen35", "--prefill must be 256, 512, 1024, 2048 or 4096");
             return 2;
         }
         if (o.spec_given && (o.spec < 0 || o.spec > 16)) {

@@ -63,7 +63,10 @@ bool init_state(Model& m, SessionState& st, std::string& err) {
     const size_t ng = (size_t) m.n_gdn;
     if (ng) {
         st.gdn = st.gdn_first = st.arena.take<float>(ng * st.gdn_floats);
-        st.gdn_alt = st.arena.take<float>(ng * st.gdn_floats);
+        //CR
+        //st.gdn_alt = st.arena.take<float>(ng * st.gdn_floats);
+        st.gdn_alt = nullptr;
+        //CR
         st.rec_qkv = st.arena.take<float>(ng * kWindow * C);
         st.rec_h = st.arena.take<float>(ng * kWindow * C);
         st.rec_gate = st.arena.take<float>(ng * kWindow * HV);

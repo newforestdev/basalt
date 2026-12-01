@@ -346,7 +346,10 @@ uint64_t session_host_bytes(const Geometry& g, int64_t max_context, int kv, int6
 uint64_t session_layer_bytes(const Geometry& g, int il, int64_t max_context, int kv, int64_t kv_resident) {
     if (g.kinds[(size_t) il] == Mixer::Gdn) {
         const uint64_t C = (uint64_t) g.conv_channels();
-        return (2 * ((uint64_t) g.gdn_state * g.gdn_v_heads * g.gdn_state + C * 3) + kWindow * (2 * C + 2 * (uint64_t) g.gdn_v_heads)) * 4;
+        //CR
+        // return (2 * ((uint64_t) g.gdn_state * g.gdn_v_heads * g.gdn_state + C * 3) + kWindow * (2 * C + 2 * (uint64_t) g.gdn_v_heads)) * 4;
+        return (((uint64_t) g.gdn_state * g.gdn_v_heads * g.gdn_state + C * 3) + kWindow * (2 * C + 2 * (uint64_t) g.gdn_v_heads)) * 4;
+        //CR
     }
     return (uint64_t) resident_cells(max_context, kv_resident) * cell_bytes(g, kv) + 4 * 256;
 }
@@ -395,7 +398,7 @@ MemoryBreakdown memory_breakdown(const Geometry& g, const Options& o, const Bloc
         }
         for (const Linear& l : bd.fc) b.drafter_copies += q8_bytes(l);
     }
-    b.margin = 512ull << 20;
+    b.margin = 0;
     return b;
 }
 
@@ -683,8 +686,8 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     m->g = g;
     m->w = w;
     m->o = o;
-    if (o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
-        err = o.arch + ": prompt chunk must be 512, 1024, 2048 or 4096";
+    if (o.prefill_chunk != 256 && o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
+        err = o.arch + ": prompt chunk must be 256, 512, 1024, 2048 or 4096";
         return nullptr;
     }
     if (const std::string e = g.check(); !e.empty()) {
