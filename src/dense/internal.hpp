@@ -232,7 +232,7 @@ struct SessionState {
     // the last window's rows per GDN layer, until its commit
     float *rec_qkv = nullptr, *rec_h = nullptr, *rec_gate = nullptr, *rec_beta = nullptr;
     int32_t* n_keep = nullptr;                   // device
-    float* logits = nullptr;                     // [kWindow][n_vocab]
+    float* logits = nullptr;                     // [record_rows][n_vocab]
     int32_t* picks = nullptr;                    // device [kWindow]
     int64_t rope_delta = 0;                      // rope position - cell index for the next text token
     cudaGraphExec_t wg[2][kWindow + 1] = {};     // the decode window of T rows, captured once per T and state buffer

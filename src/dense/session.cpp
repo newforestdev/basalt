@@ -164,7 +164,7 @@ bool init_state(Model& m, SessionState& st, std::string& err) {
         }
     }
     if (head) {
-        st.logits = st.arena.take<float>((size_t) kWindow * g.n_vocab);
+        st.logits = st.arena.take<float>((size_t) m.o.record_rows * g.n_vocab);
         st.picks = st.arena.take<int32_t>(kWindow);
     }
     st.n_keep = st.arena.take<int32_t>(4);
@@ -830,7 +830,7 @@ public:
     }
 
     Result resample_row(int row, const float* bias, int32_t& token) override {
-        if (row < 0 || row >= kWindow) return fail("resample_row: row out of range");
+        if (row < 0 || row >= m_.o.record_rows) return fail("resample_row: row out of range");
         std::string e;
         if (!device_bias(d_mask_, bias, e)) return fail(e);
         kernels::SamplerParams sp = sampling_;
@@ -848,7 +848,7 @@ public:
     }
 
     Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override {
-        if (n <= 0 || row0 < 0 || row0 + n > kWindow) return fail("row_logprobs: rows out of range");
+        if (n <= 0 || row0 < 0 || row0 >= m_.o.record_rows || n > m_.o.record_rows - row0) return fail("row_logprobs: rows out of range");
         std::string e;
         if (!lp_buffers(e)) return fail(e);
         float* d_out = lp_buf_ + kernels::row_logprobs_scratch_floats(kWindow, g_.n_vocab);
@@ -863,7 +863,7 @@ public:
     }
 
     Result copy_logits(int row, float* out) override {
-        if (row < 0 || row >= kWindow) return fail("copy_logits: row out of range");
+        if (row < 0 || row >= m_.o.record_rows) return fail("copy_logits: row out of range");
         cudaStreamSynchronize(st_.stream);
         if (basalt::core::device_copy(out, st_.logits + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
             return fail("the logits copy failed");

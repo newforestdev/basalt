@@ -132,6 +132,12 @@ void round_trip(const model::ModelAdapter& a, const std::string& pack, bool draf
         win.pos = at;
         win.row_tokens = window_picks;
         check(s->decode_window(win).ok(), "eight-row speculative window");
+        std::vector<float> logits((size_t) started.model->desc().n_vocab);
+        std::vector<float> probabilities(1024);
+        check(s->copy_logits(7, logits.data()).ok(), "last allocated logit row is readable");
+        check(!s->copy_logits(8, logits.data()).ok(), "logit row past capacity is rejected");
+        check(s->row_logprobs(7, 1, window_picks + 7, 0, probabilities.data()).ok(), "last allocated logit row supports logprobs");
+        check(!s->row_logprobs(7, 2, window_picks, 0, probabilities.data()).ok(), "logprob range past capacity is rejected");
         check(restore(*s, state, at), "restore before serial comparison");
         for (int i = 0; i < 8; ++i) {
             model::DecodeRequest one;
