@@ -343,20 +343,20 @@ uint64_t session_host_bytes(const Geometry& g, int64_t max_context, int kv, int6
     return (uint64_t) (max_context - resident_cells(max_context, kv_resident)) * g.attn_layers() * cell_bytes(g, kv);
 }
 
-uint64_t session_layer_bytes(const Geometry& g, int il, int64_t max_context, int kv, int64_t kv_resident) {
+uint64_t session_layer_bytes(const Geometry& g, int il, int64_t max_context, int kv, int64_t kv_resident, int record_rows) {
     if (g.kinds[(size_t) il] == Mixer::Gdn) {
         const uint64_t C = (uint64_t) g.conv_channels();
         //CR
         // return (2 * ((uint64_t) g.gdn_state * g.gdn_v_heads * g.gdn_state + C * 3) + kWindow * (2 * C + 2 * (uint64_t) g.gdn_v_heads)) * 4;
-        return (((uint64_t) g.gdn_state * g.gdn_v_heads * g.gdn_state + C * 3) + kWindow * (2 * C + 2 * (uint64_t) g.gdn_v_heads)) * 4;
+        return (((uint64_t) g.gdn_state * g.gdn_v_heads * g.gdn_state + C * 3) + (uint64_t) record_rows * (2 * C + 2 * (uint64_t) g.gdn_v_heads)) * 4;
         //CR
     }
     return (uint64_t) resident_cells(max_context, kv_resident) * cell_bytes(g, kv) + 4 * 256;
 }
 
-uint64_t session_bytes(const Geometry& g, int64_t max_context, bool mtp, int kv, int64_t kv_resident, int lb, int le) {
+uint64_t session_bytes(const Geometry& g, int64_t max_context, bool mtp, int kv, int64_t kv_resident, int lb, int le, int record_rows) {
     uint64_t b = 64 * 256;
-    for (int il = lb; il < (le > 0 ? le : g.n_layers); ++il) b += session_layer_bytes(g, il, max_context, kv, kv_resident);
+    for (int il = lb; il < (le > 0 ? le : g.n_layers); ++il) b += session_layer_bytes(g, il, max_context, kv, kv_resident, record_rows);
     if (lb > 0) return b;
     const uint64_t drafter = mtp ? (uint64_t) max_context * cell_bytes(g, false) + ((uint64_t) (kWindow + 3) * g.n_embd + (uint64_t) kWindow * 64) * 4
                                  : 0;
@@ -377,7 +377,7 @@ MemoryBreakdown memory_breakdown(const Geometry& g, const Options& o, const Bloc
         b.kv_staging = (uint64_t) (o.max_context - resident_cells(o.max_context, o.kv_resident)) * cell_bytes(g, o.kv_format());
         if (o.kv_format() == 2) b.kv_staging += (uint64_t) o.max_context * cell_bytes(g, 1);
     }
-    b.session = session_bytes(g, o.max_context, o.drafter == Drafter::Mtp, o.kv_format(), o.kv_resident, 0, o.layer_end);
+    b.session = session_bytes(g, o.max_context, o.drafter == Drafter::Mtp, o.kv_format(), o.kv_resident, 0, o.layer_end, o.record_rows);
     b.block_session = o.drafter == Drafter::Block ? block_session_bytes(g, bd) : 0;
     if (o.drafter == Drafter::Block && bd.present) {
         auto q8_bytes = [](const Linear& l) -> uint64_t {
@@ -409,11 +409,11 @@ model::SplitSpec split_spec(const Geometry& g, const Options& o, const BlockDraf
     const uint64_t slots = (uint64_t) std::max(o.sessions, 1);
     uint64_t layers = 0;
     for (int il = 0; il < g.n_layers; ++il) {
-        const uint64_t per_slot = session_layer_bytes(g, il, o.max_context, o.kv_format(), o.kv_resident);
+        const uint64_t per_slot = session_layer_bytes(g, il, o.max_context, o.kv_format(), o.kv_resident, o.record_rows);
         s.layer.push_back((il < (int) layer_weights.size() ? layer_weights[(size_t) il] : 0) + slots * per_slot);
         layers += per_slot;
     }
-    const uint64_t slot_rest = session_bytes(g, o.max_context, mtp, o.kv_format(), o.kv_resident) - layers +
+    const uint64_t slot_rest = session_bytes(g, o.max_context, mtp, o.kv_format(), o.kv_resident, 0, 0, o.record_rows) - layers +
                                (o.drafter == Drafter::Block ? block_session_bytes(g, bd) : 0);
     const uint64_t scratch = shared_bytes(g, o.max_context, o.kv_format(), o.kv_resident);
     const uint64_t later = scratch + 2ull * kChunk * g.n_embd * 2;   // a later card: its scratch and the landing residuals
@@ -688,6 +688,10 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
     m->o = o;
     if (o.prefill_chunk != 256 && o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
         err = o.arch + ": prompt chunk must be 256, 512, 1024, 2048 or 4096";
+        return nullptr;
+    }
+    if (o.record_rows != 8 && o.record_rows != kWindow) {
+        err = o.arch + ": invalid GDN record capacity";
         return nullptr;
     }
     if (const std::string e = g.check(); !e.empty()) {

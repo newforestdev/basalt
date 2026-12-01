@@ -121,6 +121,7 @@ struct Options {
     int sessions = 1;
     int spec = 0;                       ///< rows a decode window may hold (0 or 1: one)
     int prefill_chunk = 4096;           ///< prompt scratch capacity
+    int record_rows = 16;              ///< per-session GDN speculative record capacity
     bool draft = false;                 ///< run the pack's drafter
     Drafter drafter = Drafter::None;    ///< which one
     uint64_t host_embedding_bytes = 0;  ///< the token embedding the adapter keeps in page-locked RAM (a row lookup per token)
@@ -188,9 +189,9 @@ int64_t resident_cells(int64_t max_context, int64_t kv_resident);
 /// Device bytes one session takes (its KV cells on the card, recurrent states and window rows) on a card that holds layers
 /// [lb, le) (le 0: to the last); the logits and the drafter's state on the card that holds layer 0.
 uint64_t session_bytes(const Geometry& g, int64_t max_context, bool mtp, int kv = 0, int64_t kv_resident = 0, int lb = 0,
-                       int le = 0);
+                       int le = 0, int record_rows = 16);
 /// Device bytes one session's cells and recurrent state take in layer `il`.
-uint64_t session_layer_bytes(const Geometry& g, int il, int64_t max_context, int kv, int64_t kv_resident);
+uint64_t session_layer_bytes(const Geometry& g, int il, int64_t max_context, int kv, int64_t kv_resident, int record_rows = 16);
 /// Page-locked host bytes one session's streamed K/V takes (0 without streaming).
 uint64_t session_host_bytes(const Geometry& g, int64_t max_context, int kv, int64_t kv_resident);
 /// Planned device allocations for one dense model and one session, excluding weights and CUDA graphs.

@@ -52,7 +52,7 @@ bool init_state(Model& m, SessionState& st, std::string& err) {
         blockbytes = bd.layers.size() * 2 * (size_t) (bd.window + 256) * bd.n_kv * bd.head_dim * 2 +
                       (size_t) kWindow * (g.n_embd * 4 + 16) + 64 * 256;
     }
-    const uint64_t dev_bytes = session_bytes(g, m.o.max_context, mtp, m.o.kv_format(), m.o.kv_resident, m.lb, m.le);
+    const uint64_t dev_bytes = session_bytes(g, m.o.max_context, mtp, m.o.kv_format(), m.o.kv_resident, m.lb, m.le, m.o.record_rows);
     if (!st.arena.reserve(dev_bytes + blockbytes)) {
         err = m.o.arch + ": out of device memory for a session of " + std::to_string((long long) m.o.max_context) +
               " cells (" + std::to_string((unsigned long long) (dev_bytes >> 20)) + " MiB); lower --max-context or --parallel";
@@ -67,10 +67,10 @@ bool init_state(Model& m, SessionState& st, std::string& err) {
         //st.gdn_alt = st.arena.take<float>(ng * st.gdn_floats);
         st.gdn_alt = nullptr;
         //CR
-        st.rec_qkv = st.arena.take<float>(ng * kWindow * C);
-        st.rec_h = st.arena.take<float>(ng * kWindow * C);
-        st.rec_gate = st.arena.take<float>(ng * kWindow * HV);
-        st.rec_beta = st.arena.take<float>(ng * kWindow * HV);
+        st.rec_qkv = st.arena.take<float>(ng * m.o.record_rows * C);
+        st.rec_h = st.arena.take<float>(ng * m.o.record_rows * C);
+        st.rec_gate = st.arena.take<float>(ng * m.o.record_rows * HV);
+        st.rec_beta = st.arena.take<float>(ng * m.o.record_rows * HV);
     }
     const size_t cells = (size_t) m.o.max_context * g.n_kv * g.head_dim;
     // with K/V streaming each layer keeps its first `near` cells here and the rest in page-locked host memory
@@ -415,7 +415,7 @@ public:
     }
 
     Result decode_window(const model::DecodeRequest& r) override {
-        if (r.n_tokens < 1 || r.n_tokens > kWindow) return fail(m_.o.arch + ": a decode window of " + std::to_string(r.n_tokens) + " rows");
+        if (r.n_tokens < 1 || r.n_tokens > m_.o.record_rows) return fail(m_.o.arch + ": a decode window of " + std::to_string(r.n_tokens) + " rows");
         if (r.pos + r.n_tokens > m_.o.max_context) return fail(m_.o.arch + ": the window passes the context");
         if (Result s = settle(r.pos); !s.ok()) return s;
         const int T = r.n_tokens;
@@ -452,7 +452,7 @@ protected:
     bool batch_captured() const override { return !m_.split; }
 
     bool batch_reserve(const model::DecodeRequest& r, std::string& err) override {
-        if (r.n_tokens < 1 || r.n_tokens > kWindow) {
+        if (r.n_tokens < 1 || r.n_tokens > m_.o.record_rows) {
             err = "a decode window of " + std::to_string(r.n_tokens) + " rows";
             return false;
         }

@@ -69,13 +69,22 @@ bool restore(model::ModelSession& s, const std::vector<uint8_t>& bytes, int64_t 
     return s.running_restored(pos, bytes.data()).ok();
 }
 
-void round_trip(const model::ModelAdapter& a, const std::string& pack, bool draft, int cards) {
+void round_trip(const model::ModelAdapter& a, const std::string& pack, bool draft, int cards, bool compact = false) {
     const std::string tag = std::string(draft ? " (drafter on" : " (plain") + (cards > 1 ? ", " + std::to_string(cards) + " cards)" : ")");
     model::LoadRequest req;
     req.paths = {pack};
     req.max_context = 4096;
     req.draft = draft;
-    req.spec = draft ? 16 : 0;
+    req.spec = draft ? (compact ? 8 : 16) : 0;
+    if (compact) {
+        model::GpuCards::Card card;
+        card.device = 0;
+        card.index = 0;
+        card.label = "GPU 0";
+        req.gpus.cards.push_back(card);
+        req.dense_prefill = 256;
+        req.kv = "nvfp4";
+    }
     if (cards > 1) {
         req.gpus.mode = program::GpuMode::Split;
         for (int d = 0; d < cards; ++d) {
@@ -113,6 +122,28 @@ void round_trip(const model::ModelAdapter& a, const std::string& pack, bool draf
     const int64_t at = n - 1 + 8;
     const std::vector<uint8_t> state = save(*s, at);
     check(state.size() == s->running_bytes(), "the saved state is running_bytes() long" + tag);
+    if (compact) {
+        int32_t tokens[8];
+        int32_t window_picks[8], serial_picks[8];
+        for (int i = 0; i < 8; ++i) tokens[i] = 1200 + i;
+        model::DecodeRequest win;
+        win.tokens = tokens;
+        win.n_tokens = 8;
+        win.pos = at;
+        win.row_tokens = window_picks;
+        check(s->decode_window(win).ok(), "eight-row speculative window");
+        check(restore(*s, state, at), "restore before serial comparison");
+        for (int i = 0; i < 8; ++i) {
+            model::DecodeRequest one;
+            one.tokens = &tokens[i];
+            one.n_tokens = 1;
+            one.pos = at + i;
+            one.next_token = &serial_picks[i];
+            if (!s->decode_window(one).ok()) std::exit(1);
+        }
+        check(std::equal(window_picks, window_picks + 8, serial_picks), "eight-row picks match serial picks");
+        check(restore(*s, state, at), "restore after serial comparison");
+    }
     const std::vector<int32_t> first = greedy(*s, lead.back(), at, 24);
     check(restore(*s, state, at), "the state goes back" + tag);
     check(save(*s, at) == state, "saved again it has the same bytes" + tag);
@@ -139,8 +170,13 @@ int main(int argc, char** argv) {
     const char* want = std::getenv("BASALT_QWEN35_CARDS");
     const int cards = std::clamp(want ? std::atoi(want) : 1, 1, devices);
     const std::unique_ptr<model::ModelAdapter> a = models::qwen35::make_adapter();
-    round_trip(*a, pack, false, cards);
-    round_trip(*a, pack, true, cards);
+    if (std::getenv("BASALT_QWEN35_COMPACT_ONLY")) {
+        round_trip(*a, pack, true, cards, true);
+    } else {
+        round_trip(*a, pack, false, cards);
+        round_trip(*a, pack, true, cards);
+        if (cards == 1) round_trip(*a, pack, true, cards, true);
+    }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }

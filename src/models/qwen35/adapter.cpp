@@ -240,6 +240,7 @@ private:
         compact_drafter_ = req.gpus.cards.size() == 1 && o.drafter == dense::Drafter::Block;
         compact_path_ = path;
         o.prefill_chunk = req.dense_prefill;
+        if (req.gpus.cards.size() == 1 && o.sessions == 1 && o.drafter == dense::Drafter::Mtp && o.spec == 8) o.record_rows = 8;
         if (o.prefill_chunk != 256 && o.prefill_chunk != 512 && o.prefill_chunk != 1024 && o.prefill_chunk != 2048 && o.prefill_chunk != 4096) {
             err = "qwen35: --prefill must be 256, 512, 1024, 2048 or 4096";
             return false;
@@ -431,8 +432,7 @@ private:
                               mb.drafter_copies / mib, std::max(mb.drafter_temporary, compact_temporary) / mib, mb.drafter_inplace_slack / mib);
         const uint64_t need_b = mb.decode_scratch + mb.prefill_scratch + mb.kv_staging + mb.margin +
                                 mb.drafter_copies + std::max(mb.drafter_temporary, compact_temporary) +
-                                (uint64_t) o.sessions * dense::session_bytes(g, o.max_context, o.drafter == dense::Drafter::Mtp, o.kv_format(),
-                                                                             o.kv_resident, 0, split_at_) +
+                                (uint64_t) o.sessions * mb.session +
                                 (uint64_t) o.sessions * mb.block_session +
                                 (req.gpus.cards.size() < 2 ? 0
                                  : split_at_ > 0           ? dense::stage_main_bytes(g, w.dflash)
