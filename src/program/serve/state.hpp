@@ -82,7 +82,7 @@ struct SlotWin;
 // a streaming state's residency map).
 inline constexpr int kVramStallMib = 256;
 inline constexpr int kVramFloorMib = 128;
-inline int vram_floor_mib() { return 0; }
+inline int vram_floor_mib() { return basalt::platform::gpu_memory_pages() ? kVramStallMib : kVramFloorMib; }
 
 // The server's state every model shares: its input, its requests' conversation chain, its slots.
 class Runtime {
