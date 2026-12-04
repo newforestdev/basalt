@@ -1412,6 +1412,8 @@ Flow SessionRequest::read_to(int64_t to) {
             at = to;
             return Flow::proceed;
         }
+        // Return the prompt workspace before a solo window can resize the expert cache.
+        rt_.session().end_prompt();
         if (const Flow flow = read_windows(to, fw); flow != Flow::proceed) return flow;
     }
     // A fresh picture may have used the first turn to encode. Its short prompt can ask again after that.
