@@ -12,3 +12,11 @@ Basalt is a local inference engine built for NVIDIA Blackwell (sm_120) on Linux 
 - **No amends, no force-pushes.** Always make new commits.
 - **Don't push or publish anywhere** (GitHub, HF, any remote) without the user's approval.
 - **Don't write tools nobody asked for.**
+
+## Local Qwen4 work
+
+- On this system, use the `llamacpp` WSL distribution and its Linux filesystem for Basalt source, builds, models and tests. Use the single checkout at `/home/chris/basalt`; use branches, not extra checkouts.
+- Use SSH for the fork `git@github.com:newforestdev/basalt.git`. Keep the server on port 8181 and check the actual running service and configuration before changing it. Preserve existing models and local work.
+- A short test is one uncached Hermes request and one coding request. A long test is the original broader suite; fixtures and results are under `/home/chris/basalt-local/tests/qwen4`. Record cache format, drafter, session limit, reserves and GPU power, and save response contents if they will be compared.
+- NVFP4 KV with solo windows returns the previous prompt loan before a short read. The DFlash2/NVFP4 four-session long test had one SIGSEGV; later attempts did not reproduce it, so stability is not established.
+- On Linux x86-64, the crash handler logs the instruction pointer, executable image base and, for a null instruction pointer when readable, a stack return address. For a return address in the executable, subtract the image base and one byte, then use `addr2line` on the matching binary. The handler runs only on a crash; the output may be incomplete.
