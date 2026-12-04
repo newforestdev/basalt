@@ -23,6 +23,10 @@
 #include <io.h>      // _open_osfhandle, _read, _write, _close
 #else
 #include <execinfo.h>
+#if defined(__linux__) && defined(__x86_64__)
+#include <dlfcn.h>
+#include <ucontext.h>
+#endif
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
@@ -407,6 +411,10 @@ void ignore_broken_pipe() {
 
 namespace {
 std::atomic<bool> g_crash_logged{false};
+#if defined(__linux__) && defined(__x86_64__)
+int g_crash_mem = -1;
+uintptr_t g_crash_image = 0;
+#endif
 
 struct CrashBuf {
     char data[512];
@@ -594,16 +602,32 @@ const char* posix_signal_name(int sig) noexcept {
     }
 }
 
-void on_crash_signal(int sig, siginfo_t* info, void*) noexcept {
+void on_crash_signal(int sig, siginfo_t* info, void* context) noexcept {
+    (void) context;
     if (!g_crash_logged.exchange(true, std::memory_order_relaxed)) {
         CrashBuf b;
         b.puts("basalt crash: error: ");
         b.puts(posix_signal_name(sig));
-        if (info != nullptr && info->si_code > 0 && info->si_addr != nullptr) {   // a fault, not a sent signal
+        if (info != nullptr && info->si_code > 0) {   // a fault, not a sent signal
             b.puts(" at ");
             b.put_hex((uintptr_t) info->si_addr);
         }
         append_crash_stage(b, false);
+#if defined(__linux__) && defined(__x86_64__) && defined(REG_RIP) && defined(REG_RSP)
+        if (context != nullptr) {
+            const auto* uc = static_cast<const ucontext_t*>(context);
+            const uintptr_t pc = (uintptr_t) uc->uc_mcontext.gregs[REG_RIP];
+            const uintptr_t sp = (uintptr_t) uc->uc_mcontext.gregs[REG_RSP];
+            b.puts(" pc="); b.put_hex(pc);
+            b.puts(" image="); b.put_hex(g_crash_image);
+            if (sig == SIGSEGV && pc == 0 && g_crash_mem >= 0) {
+                uintptr_t caller = 0;
+                if (::pread(g_crash_mem, &caller, sizeof caller, (off_t) sp) == (ssize_t) sizeof caller) {
+                    b.puts(" return="); b.put_hex(caller);
+                }
+            }
+        }
+#endif
         b.putc('\n');
         write_crash_line(b);
         write_crash_backtrace();
@@ -619,6 +643,13 @@ void install_crash_handler() {
     (void) SetUnhandledExceptionFilter(on_win_exception);
     (void) std::signal(SIGABRT, on_win_abort);
 #else
+#if defined(__linux__) && defined(__x86_64__)
+    // Read a faulting stack without dereferencing it in the signal handler.
+    if (g_crash_mem < 0) g_crash_mem = ::open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+    Dl_info image{};
+    if (::dladdr((void*) &on_crash_signal, &image) && image.dli_fbase != nullptr)
+        g_crash_image = (uintptr_t) image.dli_fbase;
+#endif
     // backtrace() loads its unwinder on first use, which allocates: do it now, not in the handler
     void* warm[1];
     (void) ::backtrace(warm, 1);

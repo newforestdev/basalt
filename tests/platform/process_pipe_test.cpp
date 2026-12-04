@@ -76,6 +76,14 @@ int main(int argc, char** argv) {
         basalt::core::progress_at("decode", 17, 64);
         std::abort();
     }
+#if defined(__linux__) && defined(__x86_64__)
+    if (argc > 1 && std::strcmp(argv[1], "--crash-null-call") == 0) {
+        basalt::platform::install_crash_handler();
+        basalt::core::progress_at("decode", 17, 64);
+        __asm__ volatile("xor %%rax, %%rax; call *%%rax" ::: "rax", "memory");
+        return 0;
+    }
+#endif
     using namespace basalt::platform;
     const std::string self = module_path();
     check(!self.empty(), "the program knows its own path");
@@ -194,5 +202,24 @@ int main(int argc, char** argv) {
               "crash handler logs SIGABRT and stage to stderr");
     }
     std::remove(abort_log.c_str());
+#if defined(__linux__) && defined(__x86_64__)
+    const std::string null_log = temp_dir() + "/basalt_process_null_call_test.err";
+    PipedChild null_child;
+    std::string null_err;
+    check(spawn_piped({self, "--crash-null-call"}, null_log, null_child, null_err), "null call child starts: " + null_err);
+    if (null_child.in_fd >= 0) {
+        check(child_wait(null_child.child, 10000) != 0, "null call exits non-zero");
+        close_fd(null_child.in_fd);
+        close_fd(null_child.out_fd);
+        child_close(null_child.child);
+        std::ifstream nf(null_log);
+        std::string nline;
+        std::getline(nf, nline);
+        check(nline.find("SIGSEGV at 0x0 in decode (17) chunk 64") != std::string::npos &&
+              nline.find("pc=0x0") != std::string::npos && nline.find("image=0x") != std::string::npos &&
+              nline.find("return=0x") != std::string::npos, "null call logs the caller and image addresses");
+    }
+    std::remove(null_log.c_str());
+#endif
     return failures ? 1 : 0;
 }
