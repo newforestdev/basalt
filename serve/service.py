@@ -2459,6 +2459,10 @@ class Service:
                                     break
                                 n += 1
                                 seg.append(t)
+                                if sampling.get(LOGPROBS_KEY) is not None:
+                                    if getattr(t, "lp", None) is None:
+                                        raise EngineError("the engine did not return requested token log probabilities")
+                                    yield "logprobs", logprob_entry(self.tok, t)
                                 piece = detok.push(t)
                                 if stops is not None:
                                     piece = stops.push(piece)
