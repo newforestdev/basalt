@@ -532,6 +532,14 @@ def make_handler(target: Service | Router):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path == "/chat":
+                body = (ROOT / "serve" / "web" / "chat.html").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path == "/api-monitor":                      # the page is inert without the data, so it needs no key
                 body = (ROOT / "serve" / "web" / "monitor.html").read_bytes()
                 self.send_response(200)
@@ -1376,6 +1384,13 @@ def make_handler(target: Service | Router):
             stop = req.get("stop")
             stop_strings(req)                                 # a bad stop is a 400 before streaming, as in _openai
             sampling = self._sampling_from_raw(req, kobold=False)
+            top = req.get("logprobs")
+            if top is not None:
+                if isinstance(top, bool) or not isinstance(top, int) or not 0 <= top <= 20:
+                    raise ValueError("logprobs: expected an integer from 0 to 20")
+                if req.get("stream") or echo or suffix is not None or stop is not None:
+                    raise ValueError("logprobs with stream, echo, suffix or stop is not supported for completions")
+                sampling[LOGPROBS_KEY] = top
             spec = self._request_grammar(req)
             if spec is not None:
                 sampling[GRAMMAR_KEY] = dict(spec, think=False)      # held from the first generated token
@@ -1397,11 +1412,15 @@ def make_handler(target: Service | Router):
             cancel = self._client_cancel()
             stream = bool(req.get("stream"))
 
+            probabilities = []
+
             def pieces():
                 text = []
                 for kind, x in self.svc.run_raw(prompt_text, max_new, sampling, cancel, session=self._session_id(req),
                                                 live=self.live):
-                    if kind == "piece":
+                    if kind == "logprobs":
+                        probabilities.append(x)
+                    elif kind == "piece":
                         text.append(x)
                         yield x, None
                     elif kind == "ping":
@@ -1430,6 +1449,18 @@ def make_handler(target: Service | Router):
                                     "stop_reason": stop_hit}],
                        "usage": {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],
                                  "total_tokens": d["prompt_tokens"] + d["completion_tokens"]}}
+                if top is not None:
+                    offsets, position = [], 0
+                    for item in probabilities:
+                        offsets.append(position)
+                        position += len(item["token"])
+                    out["choices"][0]["logprobs"] = {
+                        "tokens": [item["token"] for item in probabilities],
+                        "token_logprobs": [item["logprob"] for item in probabilities],
+                        "top_logprobs": [{alt["token"]: alt["logprob"] for alt in item["top_logprobs"]}
+                                         for item in probabilities],
+                        "text_offset": offsets,
+                    }
                 return self._json(200, out)
             self._sse()
             head = prompt if echo else ""                  # with echo the prompt leads the stream and the suffix closes it
