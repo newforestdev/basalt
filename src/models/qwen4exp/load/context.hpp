@@ -3,6 +3,7 @@
 #include "basalt/core/loader.hpp"
 #include "basalt/model/stage_tuner.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "dense_i8.hpp"
 #include "helpers.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 
@@ -28,6 +29,7 @@ struct Context {
     std::vector<int64_t>* split_at = nullptr;
     std::vector<int>* split_devs = nullptr;
     bool* split_same = nullptr;
+    const DenseI8* dense_i8 = nullptr;   ///< the int8 projections by layer (meta.dense_i8)
     LayerSplit* split = nullptr;   ///< gpu-mode split: the stages' cut, behind the shared SplitHooks driver
     bool* multi_gpu = nullptr;
     const bool* pipe_want = nullptr;
@@ -43,7 +45,6 @@ struct Context {
     double* peer_hot_share = nullptr;
     std::vector<std::pair<int32_t, int32_t>>* profile_loaded = nullptr;
     const bool* pf_borrow = nullptr;
-    const int64_t* kWindowMib = nullptr;
     std::function<int64_t(int, bool, int64_t)> stage_room;
     const std::set<std::string>* skip_base = nullptr;
     const bool* stage_trim = nullptr;
@@ -79,6 +80,7 @@ struct Context {
     const bool* mtp_on = nullptr;
     basalt::core::Dflash2Drafter* dflash2 = nullptr;
     const bool* df_on = nullptr;
+    uint64_t window_arena_planned = 0;   ///< the verify window's arena the auto cache was sized for (0: not sized)
     const basalt::core::QsaState *const* mtp_kv = nullptr;
     const int64_t* n_vocab = nullptr;
     std::optional<basalt::program::grammar::PackVocab>* grammar_vocab = nullptr;
