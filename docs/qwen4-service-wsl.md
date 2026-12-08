@@ -1,15 +1,22 @@
 # Qwen4 WSL service and updates
 
-This describes the 5070 Ti reference setup. Paths and settings on another machine may differ. Run Basalt in the Linux filesystem of the `llamacpp` WSL distribution, not on a Windows-mounted drive. The model pack is distributed separately.
+Both machines use the same Qwen4 service and update process. Run Basalt in the Linux filesystem of the relevant WSL distribution, not on a Windows-mounted drive. The model pack is distributed separately.
 
-## Current setup
+| Setting | 5070 Ti reference | 5090 machine |
+|---|---|---|
+| WSL distribution | `llamacpp` | `Base2404` |
+| Checkout | `/home/chris/basalt` | `/home/chris/basalt` |
+| Config | `/home/chris/basalt-local/basalt_config.json` | `/home/chris/basalt/basalt_config.json` |
+| Model pack | `/home/chris/basalt/models/Qwen4-35B-A3B-NVFP4-v0.7.1.basalt` | same path |
+| Windows startup | machine-specific startup task | `Base2404 SSH port forward` logon task |
+
+## Shared setup
 
 - Checkout: `/home/chris/basalt`; Git fork: `git@github.com:newforestdev/basalt.git`.
-- Config: `/home/chris/basalt-local/basalt_config.json`; model pack: `/home/chris/basalt/models/Qwen4-35B-A3B-NVFP4-v0.7.1.basalt`.
-- Service: systemd `basalt.service`, enabled, port 8181. It starts `/home/chris/basalt/bin/basalt serve --config /home/chris/basalt-local/basalt_config.json` from the checkout, and restarts on failure. A systemd drop-in also sets the working directory and command; inspect both with `systemctl cat basalt`.
-- `/etc/wsl.conf` enables systemd. The service starts when the WSL distribution starts; this does not by itself start WSL when Windows boots. Inspect Windows startup or scheduled tasks separately if automatic startup at Windows boot is needed.
+- Service: systemd `basalt.service`, enabled, port 8181. It starts the checkout's `bin/basalt serve` with the machine's config and restarts on failure. Both services use a systemd drop-in for the working directory and start command. The 5090 command explicitly selects its `.venv` Python. A drop-in is an extra service configuration file that adds or overrides settings in the main unit. Inspect the effective files and command on either machine with `systemctl cat basalt` and `systemctl show basalt -p ExecStart`.
+- `/etc/wsl.conf` enables systemd. The service starts when the WSL distribution starts. Both machines have a Windows startup task that invokes their distribution; task names differ. On the 5090 this is an enabled user logon task, so it starts at logon rather than by systemd at Windows boot. Inspect the other task's trigger if boot-versus-logon timing matters.
 - The config uses model alias `qwen4-35b-a3b`, GPU 0, max context 262144, NVFP4 KV, four running sessions, automatic resident experts, pool workers 9, prefill 16384, VRAM reserve 256 MiB and RAM reserve 8192 MiB. Reasoning effort is none. The server listens on `0.0.0.0:8181`; an idle model unloads after 600 seconds and reloads for the next request. The pack selects DFlash2 by default on one card.
-- The existing `build` directory uses Release, `BASALT_MODELS=qwen4exp` and Unix Makefiles. See [building](building.md) for prerequisites and build options.
+- The standard build uses Release, `BASALT_MODELS=qwen4exp` and Unix Makefiles. This includes Qwen4-35B-A3B and Qwen3.8-Flash-Next; other model architectures are omitted. See [building](building.md) for prerequisites and build options.
 
 ## Inspect and compare another machine
 
@@ -40,6 +47,7 @@ After selecting the revision, arrange a maintenance window and stop the service 
 ```sh
 sudo systemctl stop basalt
 cd /home/chris/basalt
+cmake -S . -B build -DBASALT_MODELS=qwen4exp
 cmake --build build -j 8
 ```
 
