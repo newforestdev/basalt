@@ -1,7 +1,7 @@
 import argparse,hashlib,json,time,urllib.request
 from pathlib import Path
 url='http://127.0.0.1:8181/v1/chat/completions'
-tests=[('conversation','Explain how a B-tree differs from an LSM tree, with a worked example of each. About 600 words.',0.6,1200),('structured','Return a JSON array of 80 objects describing fictional books. Each object must have an integer id, a title, a year between 1900 and 2020, and a boolean in_print. Output only valid JSON.',0,1500),('prose','Write an essay on the Odyssey, its themes, characters, and lasting influence.',0.6,1200),('coding','Write a Python implementation of an LRU cache with O(1) get and put operations, explain the design, and include examples and tests.',0.6,1200)]
+tests=[('conversation','Explain how a B-tree differs from an LSM tree, with a worked example of each. About 600 words.',0.6,1200),('structured','Return a JSON array of 80 objects describing fictional books. Each object must have an integer id, a title, a year between 1900 and 2020, and a boolean in_print. Output only valid JSON.',0,4096),('prose','Write an essay on the Odyssey, its themes, characters, and lasting influence.',0.6,1200),('coding','Write a Python implementation of an LRU cache with O(1) get and put operations, explain the design, and include examples and tests.',0.6,1200)]
 parser=argparse.ArgumentParser()
 parser.add_argument('--url',default=url)
 parser.add_argument('--model',default='qwen4-35b-a3b')
