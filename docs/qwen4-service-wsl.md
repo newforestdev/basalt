@@ -8,13 +8,13 @@ Both machines use the same Qwen4 service and update process. Run Basalt in the L
 | Checkout | `/home/chris/basalt` | `/home/chris/basalt` |
 | Config | `/home/chris/basalt-local/basalt_config.json` | `/home/chris/basalt/basalt_config.json` |
 | Model pack | `/home/chris/basalt/models/Qwen4-35B-A3B-NVFP4-v0.7.1.basalt` | same path |
-| Windows startup | trigger not yet identified | `Base2404 SSH port forward` logon task |
+| Windows startup | `llamacpp boot` task; trigger and action not yet verified | `Base2404 SSH port forward` logon task |
 
 ## Shared setup
 
 - Checkout: `/home/chris/basalt`; Git fork: `git@github.com:newforestdev/basalt.git`.
 - Service: systemd `basalt.service`, enabled, port 8181. It starts the checkout's `bin/basalt serve` with the machine's config and restarts on failure. Both services use a systemd drop-in for the working directory and start command. The 5090 command explicitly selects its `.venv` Python. A drop-in is an extra service configuration file that adds or overrides settings in the main unit. Inspect the effective files and command on either machine with `systemctl cat basalt` and `systemctl show basalt -p ExecStart`.
-- `/etc/wsl.conf` enables systemd. The service starts when the WSL distribution starts. The Windows trigger for `llamacpp` has not been identified. On the 5090, an enabled Windows user logon task starts the distribution at logon rather than by systemd at Windows boot. Verify the task and trigger on each machine when boot-versus-logon timing matters.
+- `/etc/wsl.conf` enables systemd. The service starts when the WSL distribution starts. The 5070 Ti has a Windows task named `llamacpp boot`; a non-elevated query returned access denied, so its trigger, action and enabled state have not been verified. On the 5090, an enabled Windows user logon task starts the distribution at logon rather than by systemd at Windows boot. Verify the task and trigger on each machine when boot-versus-logon timing matters.
 - The config uses model alias `qwen4-35b-a3b`, GPU 0, max context 262144, NVFP4 KV, four running sessions, automatic resident experts, pool workers 9, prefill 16384, VRAM reserve 256 MiB and RAM reserve 8192 MiB. Reasoning effort is none. The server listens on `0.0.0.0:8181`; an idle model unloads after 600 seconds and reloads for the next request. The pack selects DFlash2 by default on one card.
 - The standard build uses Release, `BASALT_MODELS=qwen4exp` and Unix Makefiles. This includes Qwen4-35B-A3B and Qwen3.8-Flash-Next; other model architectures are omitted. See [building](building.md) for prerequisites and build options.
 
