@@ -20,3 +20,5 @@ The [5070 Ti baseline](qwen4-baseline-5070ti.md) includes individual results, th
 4. Report each run's prompt and decode throughput, finish reason, JSON validity, identity hashes and cached-token counts. Include the raw JSONL and note any failures or truncation. The structured test requests raw JSON; Markdown fences fail strict JSON parsing even if their contents are valid.
 
 The 77k source test is not the former private Hermes workload. For a comparison of engine builds rather than whole systems, use the project's paired ABBA procedure with matched expert placement and power settings.
+
+For the reference machine's startup configuration and live-update procedure, see [Qwen4 WSL service](qwen4-service-wsl.md).
